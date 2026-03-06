@@ -1,7 +1,26 @@
+# Pre-load JAX (if available) before PyTorch to prevent cuBLAS version conflict.
+# PyTorch 2.1.2 bundles old libcublas.so.12 (CUDA 12.1) missing cublasSetEnvironmentMode.
+# JAX's nvidia-cusolver-cu12 needs that symbol from nvidia-cublas-cu12 v12.9.
+# Loading JAX first ensures the newer (backward-compatible) cuBLAS is used by both.
+import os as _os
+_os.environ.setdefault('XLA_PYTHON_CLIENT_PREALLOCATE', 'false')
+try:
+    import jax as _jax
+    # Force JAX to actually initialize CUDA and load its cuBLAS .so NOW,
+    # before PyTorch gets a chance to load the older, incompatible version.
+    # A bare `import jax` only loads Python modules; the .so is lazy-loaded.
+    _jax.numpy.zeros(1).block_until_ready()
+    del _jax
+except ImportError:
+    pass
+del _os
+
 from prepare_args import prepare_args, create_parser
 import importlib
 
-def get_ft_ckpts(base_model):
+def get_ft_ckpts(base_model, ft_model_paths=None):
+    if ft_model_paths:
+        return ft_model_paths
     model_name = base_model.split('/')[-1]
     task_names = ['instruction', 'math', 'coding', 'safety', 'multilingual']
     return [f'MergeBench/{model_name}_{task_name}' for task_name in task_names]
@@ -10,15 +29,16 @@ def parse_args():
     parser = create_parser()
 
     parser.add_argument('--base-model', default='meta-llama/Llama-3.2-3B', type=str)
-    parser.add_argument('--algo', default='TaskArithmetic', type=str, choices=['TaskArithmetic', 'TIES', 'DARE', 'LocalizeAndStitch', 'Consensus', 'RegMean', 'RegMeanPlusPlus', 'Fisher'])
+    parser.add_argument('--algo', default='TaskArithmetic', type=str, choices=['TaskArithmetic', 'TIES', 'DARE', 'LocalizeAndStitch', 'Consensus', 'RegMean', 'RegMeanPlusPlus', 'Fisher', 'Wudi', 'WudiCMAES'])
     parser.add_argument('--save-path', default='./merged_models/', type=str)
+    parser.add_argument('--ft-models', nargs='+', default=None, type=str, help='Explicit list of finetuned model paths to merge (overrides default task set)')
 
     return parser.parse_args()
 
 def main(args):
     kwargs = prepare_args(args)
     merger_module = importlib.import_module("merging_methods")
-    ft_ckpts = get_ft_ckpts(args.base_model)
+    ft_ckpts = get_ft_ckpts(args.base_model, args.ft_models)
 
     kwargs_str = "_".join(f"{key}_{value}" for key, value in kwargs.items() if key not in ['fisher_only','merge_only','save_group','task_names','keep_checkpoints'])
     if args.save_group:
